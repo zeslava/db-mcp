@@ -14,6 +14,121 @@ MCP-сервер для SQL-баз с read-only доступом через stdi
 | `clickhouse://` / `clickhouses://` | ClickHouse | native protocol (`klickhouse`) |
 | `clickhouse+http://` / `clickhouse+https://` | ClickHouse | HTTP (`reqwest`) |
 
+## Настройка
+
+Сервер подключается через конфиг MCP-клиента. Нужны путь к бинарнику (см. [Установку](#установка)) и URL базы (см. [Запуск](#запуск)).
+
+### Claude Code (CLI)
+
+```bash
+claude mcp add db \
+  --env DATABASE_URL=postgres://user:pass@localhost:5432/mydb \
+  -- /absolute/path/to/db-mcp
+```
+
+Или вручную в `~/.claude.json` (секция `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "db": {
+      "command": "/absolute/path/to/db-mcp",
+      "args": [],
+      "env": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+Для HTTP-режима (сервер запущен отдельно):
+
+```bash
+claude mcp add --transport http db http://127.0.0.1:8080/mcp
+```
+
+### Claude Desktop
+
+`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) или
+`%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+
+```json
+{
+  "mcpServers": {
+    "db": {
+      "command": "/absolute/path/to/db-mcp",
+      "env": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+### Cursor / Windsurf / Zed
+
+```json
+{
+  "db-mcp": {
+    "command": "/absolute/path/to/db-mcp",
+    "env": { "DATABASE_URL": "sqlite:///absolute/path/to/data.db" }
+  }
+}
+```
+
+### OpenCode
+
+`~/.config/opencode/opencode.json` (глобально) или `opencode.json` в корне проекта:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "db": {
+      "type": "local",
+      "command": ["/absolute/path/to/db-mcp"],
+      "environment": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+Для HTTP-режима (сервер запущен отдельно):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "db": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8080/mcp"
+    }
+  }
+}
+```
+
+### Несколько баз
+
+Либо один сервер с `--config` (см. [ниже](#несколько-баз-в-одном-процессе)), либо отдельный сервер на каждую БД:
+
+```json
+{
+  "mcpServers": {
+    "pg-prod": {
+      "command": "/path/to/db-mcp",
+      "env": { "DATABASE_URL": "postgres://ro:***@prod-host/app" }
+    },
+    "sqlite-local": {
+      "command": "/path/to/db-mcp",
+      "env": { "DATABASE_URL": "sqlite:///home/me/notes.db" }
+    }
+  }
+}
+```
+
 ## Установка
 
 ### Быстрая установка (Linux и macOS Apple Silicon)
@@ -61,25 +176,31 @@ cargo build --release
 URL передаётся флагом `--database-url` или переменной `DATABASE_URL`. Схема URL определяет, какой адаптер инициализируется.
 
 ```bash
-./target/release/db-mcp --database-url postgres://user:pass@localhost:5432/mydb
-./target/release/db-mcp --database-url mysql://user:pass@localhost:3306/mydb
-./target/release/db-mcp --database-url sqlite:///absolute/path/to/data.db
-./target/release/db-mcp --database-url clickhouse://default:pass@localhost:9000/default
-./target/release/db-mcp --database-url clickhouses://user:pass@host.cloud:9440/default
-./target/release/db-mcp --database-url clickhouse+http://default:pass@localhost:8123/default
-./target/release/db-mcp --database-url clickhouse+https://user:pass@host.cloud:8443/default
-DATABASE_URL=sqlite::memory: ./target/release/db-mcp
+db-mcp --database-url postgres://user:pass@localhost:5432/mydb
+db-mcp --database-url mysql://user:pass@localhost:3306/mydb
+db-mcp --database-url sqlite:///absolute/path/to/data.db
+db-mcp --database-url clickhouse://default:pass@localhost:9000/default
+db-mcp --database-url clickhouses://user:pass@host.cloud:9440/default
+db-mcp --database-url clickhouse+http://default:pass@localhost:8123/default
+db-mcp --database-url clickhouse+https://user:pass@host.cloud:8443/default
+DATABASE_URL=sqlite::memory: db-mcp
 ```
 
 Чтобы не держать креденшелы в конфиге клиента, URL можно положить в env-файл и передать его через `--env-file` или `ENV_FILE`:
 
 ```bash
 echo 'DATABASE_URL=postgres://user:pass@localhost:5432/mydb' > ~/.config/db-mcp.env
-./target/release/db-mcp --env-file ~/.config/db-mcp.env
-ENV_FILE=~/.config/db-mcp.env ./target/release/db-mcp
+db-mcp --env-file ~/.config/db-mcp.env
+ENV_FILE=~/.config/db-mcp.env db-mcp
 ```
 
 Переменные, уже заданные в окружении, приоритетнее значений из файла.
+
+Проверить подключение ко всем базам без запуска MCP-сервера (`SELECT 1`, код выхода 0 или 1):
+
+```bash
+db-mcp --env-file ~/.config/db-mcp.env --check
+```
 
 ### Несколько баз в одном процессе
 
@@ -101,7 +222,7 @@ ENV_FILE=~/.config/db-mcp.env ./target/release/db-mcp
 ```
 
 ```bash
-./target/release/db-mcp --config db-mcp.json --env-file .env
+db-mcp --config db-mcp.json --env-file .env
 ```
 
 - `url` поддерживает подстановку `${VAR}`; `url_env` берёт URL целиком из переменной. Нужно ровно одно из двух. Секреты можно держать в `--env-file`, а конфиг — коммитить.
@@ -115,7 +236,7 @@ ENV_FILE=~/.config/db-mcp.env ./target/release/db-mcp
 По умолчанию сервер работает через stdio. Для Streamable HTTP:
 
 ```bash
-./target/release/db-mcp --transport http --bind 127.0.0.1:8080
+db-mcp --transport http --bind 127.0.0.1:8080
 # или MCP_TRANSPORT=http MCP_BIND=127.0.0.1:8080
 ```
 
@@ -126,86 +247,6 @@ ENV_FILE=~/.config/db-mcp.env ./target/release/db-mcp
 Аутентификации в HTTP-режиме нет — не открывайте порт наружу без reverse proxy с авторизацией.
 
 Логи — в stderr, JSON-RPC — в stdout. Уровень логов через `RUST_LOG` (например, `RUST_LOG=debug`).
-
-## Подключение к клиентам
-
-### Claude Code (CLI)
-
-```bash
-claude mcp add db \
-  --env DATABASE_URL=postgres://user:pass@localhost:5432/mydb \
-  -- /absolute/path/to/target/release/db-mcp
-```
-
-Или вручную в `~/.claude.json` (секция `mcpServers`):
-
-```json
-{
-  "mcpServers": {
-    "db": {
-      "command": "/absolute/path/to/target/release/db-mcp",
-      "args": [],
-      "env": {
-        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
-      }
-    }
-  }
-}
-```
-
-Для HTTP-режима (сервер запущен отдельно):
-
-```bash
-claude mcp add --transport http db http://127.0.0.1:8080/mcp
-```
-
-### Claude Desktop
-
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) или
-`%APPDATA%\Claude\claude_desktop_config.json` (Windows):
-
-```json
-{
-  "mcpServers": {
-    "db": {
-      "command": "/absolute/path/to/target/release/db-mcp",
-      "env": {
-        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
-      }
-    }
-  }
-}
-```
-
-### Cursor / Windsurf / Zed
-
-```json
-{
-  "db-mcp": {
-    "command": "/absolute/path/to/target/release/db-mcp",
-    "env": { "DATABASE_URL": "sqlite:///absolute/path/to/data.db" }
-  }
-}
-```
-
-### Несколько баз
-
-Либо один сервер с `--config` (см. [выше](#несколько-баз-в-одном-процессе)), либо отдельный сервер на каждую БД:
-
-```json
-{
-  "mcpServers": {
-    "pg-prod": {
-      "command": "/path/to/db-mcp",
-      "env": { "DATABASE_URL": "postgres://ro:***@prod-host/app" }
-    },
-    "sqlite-local": {
-      "command": "/path/to/db-mcp",
-      "env": { "DATABASE_URL": "sqlite:///home/me/notes.db" }
-    }
-  }
-}
-```
 
 ## Tools
 
@@ -323,7 +364,7 @@ cargo test --test integration postgres -- --ignored
 ## Отладка
 
 ```bash
-RUST_LOG=debug DATABASE_URL=postgres://... ./target/release/db-mcp
+RUST_LOG=debug DATABASE_URL=postgres://... db-mcp
 ```
 
 Из клиента смотрите его логи (Claude Desktop: `~/Library/Logs/Claude/mcp*.log`).

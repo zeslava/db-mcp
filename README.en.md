@@ -14,6 +14,121 @@ Supported engines:
 | `clickhouse://` / `clickhouses://` | ClickHouse | native protocol (`klickhouse`) |
 | `clickhouse+http://` / `clickhouse+https://` | ClickHouse | HTTP (`reqwest`) |
 
+## Setup
+
+The server is connected through the MCP client's config. You need the path to the binary (see [Installation](#installation)) and a database URL (see [Running](#running)).
+
+### Claude Code (CLI)
+
+```bash
+claude mcp add db \
+  --env DATABASE_URL=postgres://user:pass@localhost:5432/mydb \
+  -- /absolute/path/to/db-mcp
+```
+
+Or manually in `~/.claude.json` (`mcpServers` section):
+
+```json
+{
+  "mcpServers": {
+    "db": {
+      "command": "/absolute/path/to/db-mcp",
+      "args": [],
+      "env": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+For HTTP mode (server running separately):
+
+```bash
+claude mcp add --transport http db http://127.0.0.1:8080/mcp
+```
+
+### Claude Desktop
+
+`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or
+`%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+
+```json
+{
+  "mcpServers": {
+    "db": {
+      "command": "/absolute/path/to/db-mcp",
+      "env": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+### Cursor / Windsurf / Zed
+
+```json
+{
+  "db-mcp": {
+    "command": "/absolute/path/to/db-mcp",
+    "env": { "DATABASE_URL": "sqlite:///absolute/path/to/data.db" }
+  }
+}
+```
+
+### OpenCode
+
+`~/.config/opencode/opencode.json` (global) or `opencode.json` in the project root:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "db": {
+      "type": "local",
+      "command": ["/absolute/path/to/db-mcp"],
+      "environment": {
+        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
+      }
+    }
+  }
+}
+```
+
+For HTTP mode (server running separately):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "db": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8080/mcp"
+    }
+  }
+}
+```
+
+### Multiple databases
+
+Either a single server with `--config` (see [below](#multiple-databases-in-one-process)), or a separate server per database:
+
+```json
+{
+  "mcpServers": {
+    "pg-prod": {
+      "command": "/path/to/db-mcp",
+      "env": { "DATABASE_URL": "postgres://ro:***@prod-host/app" }
+    },
+    "sqlite-local": {
+      "command": "/path/to/db-mcp",
+      "env": { "DATABASE_URL": "sqlite:///home/me/notes.db" }
+    }
+  }
+}
+```
+
 ## Installation
 
 ### Quick install (Linux and macOS Apple Silicon)
@@ -61,25 +176,31 @@ cargo build --release
 The URL is passed via the `--database-url` flag or the `DATABASE_URL` variable. The URL scheme determines which adapter is initialized.
 
 ```bash
-./target/release/db-mcp --database-url postgres://user:pass@localhost:5432/mydb
-./target/release/db-mcp --database-url mysql://user:pass@localhost:3306/mydb
-./target/release/db-mcp --database-url sqlite:///absolute/path/to/data.db
-./target/release/db-mcp --database-url clickhouse://default:pass@localhost:9000/default
-./target/release/db-mcp --database-url clickhouses://user:pass@host.cloud:9440/default
-./target/release/db-mcp --database-url clickhouse+http://default:pass@localhost:8123/default
-./target/release/db-mcp --database-url clickhouse+https://user:pass@host.cloud:8443/default
-DATABASE_URL=sqlite::memory: ./target/release/db-mcp
+db-mcp --database-url postgres://user:pass@localhost:5432/mydb
+db-mcp --database-url mysql://user:pass@localhost:3306/mydb
+db-mcp --database-url sqlite:///absolute/path/to/data.db
+db-mcp --database-url clickhouse://default:pass@localhost:9000/default
+db-mcp --database-url clickhouses://user:pass@host.cloud:9440/default
+db-mcp --database-url clickhouse+http://default:pass@localhost:8123/default
+db-mcp --database-url clickhouse+https://user:pass@host.cloud:8443/default
+DATABASE_URL=sqlite::memory: db-mcp
 ```
 
 To keep credentials out of the client config, put the URL in an env file and pass it via `--env-file` or `ENV_FILE`:
 
 ```bash
 echo 'DATABASE_URL=postgres://user:pass@localhost:5432/mydb' > ~/.config/db-mcp.env
-./target/release/db-mcp --env-file ~/.config/db-mcp.env
-ENV_FILE=~/.config/db-mcp.env ./target/release/db-mcp
+db-mcp --env-file ~/.config/db-mcp.env
+ENV_FILE=~/.config/db-mcp.env db-mcp
 ```
 
 Variables already set in the environment take precedence over values from the file.
+
+To check the connection to every database without starting the MCP server (`SELECT 1`, exit code 0 or 1):
+
+```bash
+db-mcp --env-file ~/.config/db-mcp.env --check
+```
 
 ### Multiple databases in one process
 
@@ -101,7 +222,7 @@ Via a JSON config (`--config` / `DB_MCP_CONFIG`, mutually exclusive with `DATABA
 ```
 
 ```bash
-./target/release/db-mcp --config db-mcp.json --env-file .env
+db-mcp --config db-mcp.json --env-file .env
 ```
 
 - `url` supports `${VAR}` substitution; `url_env` takes the whole URL from a variable. Exactly one of the two is required. Secrets can live in `--env-file` while the config is committed.
@@ -115,7 +236,7 @@ Via a JSON config (`--config` / `DB_MCP_CONFIG`, mutually exclusive with `DATABA
 By default the server runs over stdio. For Streamable HTTP:
 
 ```bash
-./target/release/db-mcp --transport http --bind 127.0.0.1:8080
+db-mcp --transport http --bind 127.0.0.1:8080
 # or MCP_TRANSPORT=http MCP_BIND=127.0.0.1:8080
 ```
 
@@ -126,86 +247,6 @@ The server validates the `Host` header (DNS rebinding protection): by default on
 HTTP mode has no authentication — do not expose the port without a reverse proxy with authorization.
 
 Logs go to stderr, JSON-RPC to stdout. Log level is set via `RUST_LOG` (e.g. `RUST_LOG=debug`).
-
-## Connecting clients
-
-### Claude Code (CLI)
-
-```bash
-claude mcp add db \
-  --env DATABASE_URL=postgres://user:pass@localhost:5432/mydb \
-  -- /absolute/path/to/target/release/db-mcp
-```
-
-Or manually in `~/.claude.json` (`mcpServers` section):
-
-```json
-{
-  "mcpServers": {
-    "db": {
-      "command": "/absolute/path/to/target/release/db-mcp",
-      "args": [],
-      "env": {
-        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
-      }
-    }
-  }
-}
-```
-
-For HTTP mode (server running separately):
-
-```bash
-claude mcp add --transport http db http://127.0.0.1:8080/mcp
-```
-
-### Claude Desktop
-
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or
-`%APPDATA%\Claude\claude_desktop_config.json` (Windows):
-
-```json
-{
-  "mcpServers": {
-    "db": {
-      "command": "/absolute/path/to/target/release/db-mcp",
-      "env": {
-        "DATABASE_URL": "postgres://user:pass@localhost:5432/mydb"
-      }
-    }
-  }
-}
-```
-
-### Cursor / Windsurf / Zed
-
-```json
-{
-  "db-mcp": {
-    "command": "/absolute/path/to/target/release/db-mcp",
-    "env": { "DATABASE_URL": "sqlite:///absolute/path/to/data.db" }
-  }
-}
-```
-
-### Multiple databases
-
-Either a single server with `--config` (see [above](#multiple-databases-in-one-process)), or a separate server per database:
-
-```json
-{
-  "mcpServers": {
-    "pg-prod": {
-      "command": "/path/to/db-mcp",
-      "env": { "DATABASE_URL": "postgres://ro:***@prod-host/app" }
-    },
-    "sqlite-local": {
-      "command": "/path/to/db-mcp",
-      "env": { "DATABASE_URL": "sqlite:///home/me/notes.db" }
-    }
-  }
-}
-```
 
 ## Tools
 
@@ -323,7 +364,7 @@ Tests are marked `#[ignore]`, so a plain `cargo test` does not run them.
 ## Debugging
 
 ```bash
-RUST_LOG=debug DATABASE_URL=postgres://... ./target/release/db-mcp
+RUST_LOG=debug DATABASE_URL=postgres://... db-mcp
 ```
 
 On the client side, check its logs (Claude Desktop: `~/Library/Logs/Claude/mcp*.log`).
