@@ -45,9 +45,7 @@ impl ClickhouseNativeBackend {
         let client = if tls {
             connect_tls(host, port, options).await
         } else {
-            Client::connect((host, port), options)
-                .await
-                .map_err(anyhow::Error::from)
+            Client::connect((host, port), options).await.map_err(kh_error)
         }
         .with_context(|| {
             // JDBC/DBeaver treat clickhouse:// as HTTP, so copied URLs often carry an HTTP port
@@ -84,10 +82,14 @@ impl ClickhouseNativeBackend {
         client: &Client,
         query: impl TryInto<ParsedQuery, Error = KlickhouseError>,
     ) -> Result<Vec<JsonRow>> {
-        let mut blocks = client.query_raw(query).await?.into_inner();
+        let mut blocks = client
+            .query_raw(query, None)
+            .await
+            .map_err(kh_error)?
+            .into_inner();
         let mut out = Vec::new();
         while let Some(block) = blocks.recv().await {
-            let block: Block = block?;
+            let block: Block = block.map_err(kh_error)?;
             if block.rows == 0 {
                 continue;
             }
@@ -114,6 +116,20 @@ fn is_conn_lost(e: &anyhow::Error) -> bool {
             }
             _ => false,
         })
+}
+
+/// Server exceptions carry the ClickHouse server stack trace in `Display`;
+/// keep only code, name and message — the trace is noise in tool errors.
+fn kh_error(e: KlickhouseError) -> anyhow::Error {
+    match e {
+        KlickhouseError::ServerException {
+            code,
+            name,
+            message,
+            ..
+        } => anyhow::anyhow!("server exception: {code} {name}: {message}"),
+        e => anyhow::Error::new(e),
+    }
 }
 
 #[async_trait]
@@ -195,7 +211,9 @@ async fn connect_tls(host: &str, port: u16, options: ClientOptions) -> Result<Cl
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let name = rustls_pki_types::ServerName::try_from(host.to_string())
         .context("invalid TLS server name")?;
-    Ok(Client::connect_tls((host, port), options, name, &connector).await?)
+    Client::connect_tls((host, port), options, name, &connector)
+        .await
+        .map_err(kh_error)
 }
 
 fn value_to_json(type_: &Type, value: Value) -> Json {

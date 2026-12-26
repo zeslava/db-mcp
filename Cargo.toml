@@ -32,7 +32,7 @@ async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4", features = ["derive", "env"] }
-klickhouse = { version = "0.15", features = ["tls"], optional = true }
+klickhouse = { version = "0.17", features = ["tls"], optional = true }
 chrono = { version = "0.4", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", optional = true }
@@ -47,7 +47,3 @@ testcontainers-modules = { version = "0.11", features = ["postgres", "mysql", "c
 rmcp = { version = "1.5", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
-
-# klickhouse 0.15.3 + ZSTD decompression, see patches/klickhouse/src/compression.rs
-[patch.crates-io]
-klickhouse = { path = "patches/klickhouse" }
