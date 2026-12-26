@@ -26,7 +26,8 @@ pub enum KlickhouseError {
     SerializeError(String),
     #[error("deserialize error for column {0}: {1}")]
     DeserializeErrorWithColumn(&'static str, String),
-    #[error("server exception: {code} {name}: {message}\n{stack_trace}")]
+    // db-mcp patch: the server stack trace is noise in tool errors; keep code, name and message only
+    #[error("server exception: {code} {name}: {message}")]
     ServerException {
         code: i32,
         name: String,
