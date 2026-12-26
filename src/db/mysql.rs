@@ -1,8 +1,10 @@
+use std::future::Future;
+
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
-use mysql_async::{Opts, Pool, Row, Value};
+use mysql_async::{Error, Opts, Pool, Row, Value};
 use serde_json::Map;
 
 use super::{Column, Database, Row as JsonRow, TableRef};
@@ -23,6 +25,26 @@ impl MysqlBackend {
         drop(conn.ping().await);
         Ok(Self { pool })
     }
+
+    /// The pool may hand out a connection that died while idle; the failed
+    /// query drops it, so a single retry gets a fresh connection.
+    async fn with_retry<T, F, Fut>(&self, op: F) -> Result<T>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        match op().await {
+            Err(e) if is_conn_lost(&e) => {
+                tracing::warn!("MySQL connection lost, retrying with a fresh connection");
+                op().await
+            }
+            result => result,
+        }
+    }
+}
+
+fn is_conn_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Error>().is_some_and(|e| e.is_fatal())
 }
 
 #[async_trait]
@@ -32,58 +54,67 @@ impl Database for MysqlBackend {
     }
 
     async fn query(&self, sql: &str) -> Result<Vec<JsonRow>> {
-        let mut conn = self.pool.get_conn().await?;
-        let rows: Vec<Row> = conn.query(sql).await?;
+        self.with_retry(|| async {
+            let mut conn = self.pool.get_conn().await?;
+            let rows: Vec<Row> = conn.query(sql).await?;
 
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let cols = row.columns();
-            let mut obj = Map::new();
-            for (i, col) in cols.iter().enumerate() {
-                let name = col.name_str().to_string();
-                let value = row.as_ref(i).cloned().unwrap_or(Value::NULL);
-                obj.insert(name, mysql_value_to_json(value, col.column_type()));
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let cols = row.columns();
+                let mut obj = Map::new();
+                for (i, col) in cols.iter().enumerate() {
+                    let name = col.name_str().to_string();
+                    let value = row.as_ref(i).cloned().unwrap_or(Value::NULL);
+                    obj.insert(name, mysql_value_to_json(value, col.column_type()));
+                }
+                out.push(obj);
             }
-            out.push(obj);
-        }
-        Ok(out)
+            Ok(out)
+        })
+        .await
     }
 
     async fn list_tables(&self) -> Result<Vec<TableRef>> {
-        let mut conn = self.pool.get_conn().await?;
-        let rows: Vec<(String, String)> = conn
-            .query(
-                "SELECT table_schema, table_name \
-                 FROM information_schema.tables \
-                 WHERE table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
-                 ORDER BY table_schema, table_name",
-            )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(schema, table)| TableRef { schema, table })
-            .collect())
+        self.with_retry(|| async {
+            let mut conn = self.pool.get_conn().await?;
+            let rows: Vec<(String, String)> = conn
+                .query(
+                    "SELECT table_schema, table_name \
+                     FROM information_schema.tables \
+                     WHERE table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
+                     ORDER BY table_schema, table_name",
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(schema, table)| TableRef { schema, table })
+                .collect())
+        })
+        .await
     }
 
     async fn describe_table(&self, schema: Option<&str>, table: &str) -> Result<Vec<Column>> {
-        let mut conn = self.pool.get_conn().await?;
-        let rows: Vec<(String, String, String)> = conn
-            .exec(
-                "SELECT column_name, column_type, is_nullable \
-                 FROM information_schema.columns \
-                 WHERE table_name = ? AND table_schema = COALESCE(?, DATABASE()) \
-                 ORDER BY ordinal_position",
-                (table, schema),
-            )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(name, data_type, is_nullable)| Column {
-                name,
-                data_type,
-                nullable: is_nullable == "YES",
-            })
-            .collect())
+        self.with_retry(|| async {
+            let mut conn = self.pool.get_conn().await?;
+            let rows: Vec<(String, String, String)> = conn
+                .exec(
+                    "SELECT column_name, column_type, is_nullable \
+                     FROM information_schema.columns \
+                     WHERE table_name = ? AND table_schema = COALESCE(?, DATABASE()) \
+                     ORDER BY ordinal_position",
+                    (table, schema),
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(name, data_type, is_nullable)| Column {
+                    name,
+                    data_type,
+                    nullable: is_nullable == "YES",
+                })
+                .collect())
+        })
+        .await
     }
 }
 

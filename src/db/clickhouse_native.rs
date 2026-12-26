@@ -1,19 +1,29 @@
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use klickhouse::{
-    Client, ClientOptions, FromSql, ParsedQuery, QueryBuilder, Type, Value, block::Block,
+    Client, ClientOptions, FromSql, KlickhouseError, ParsedQuery, QueryBuilder, Type, Value,
+    block::Block,
 };
 use serde_json::{Number, Value as Json};
+use tokio::sync::RwLock;
 use url::Url;
 
 use super::{Column, Database, Row as JsonRow, TableRef};
 
 pub struct ClickhouseNativeBackend {
-    client: Client,
+    url: String,
+    client: RwLock<Client>,
 }
 
 impl ClickhouseNativeBackend {
     pub async fn connect(url: &str) -> Result<Self> {
+        Ok(Self {
+            url: url.to_string(),
+            client: RwLock::new(Self::connect_client(url).await?),
+        })
+    }
+
+    async fn connect_client(url: &str) -> Result<Client> {
         let parsed = Url::parse(url).context("invalid ClickHouse url")?;
         let tls = match parsed.scheme() {
             "clickhouse" | "clickhouse+native" | "ch" => false,
@@ -51,14 +61,30 @@ impl ClickhouseNativeBackend {
             format!("Failed to connect to ClickHouse ({proto}, {host}:{port}){hint}")
         })?;
 
-        Ok(Self { client })
+        Ok(client)
     }
 
-    async fn collect(
-        &self,
-        query: impl TryInto<ParsedQuery, Error = klickhouse::KlickhouseError>,
+    async fn collect<Q>(&self, make_query: impl Fn() -> Q) -> Result<Vec<JsonRow>>
+    where
+        Q: TryInto<ParsedQuery, Error = KlickhouseError>,
+    {
+        let client = self.client.read().await.clone();
+        match Self::collect_with(&client, make_query()).await {
+            Err(e) if is_conn_lost(&e) => {
+                tracing::warn!("ClickHouse native connection lost, reconnecting");
+                let mut guard = self.client.write().await;
+                *guard = Self::connect_client(&self.url).await?;
+                Self::collect_with(&guard, make_query()).await
+            }
+            result => result,
+        }
+    }
+
+    async fn collect_with(
+        client: &Client,
+        query: impl TryInto<ParsedQuery, Error = KlickhouseError>,
     ) -> Result<Vec<JsonRow>> {
-        let mut blocks = self.client.query_raw(query).await?.into_inner();
+        let mut blocks = client.query_raw(query).await?.into_inner();
         let mut out = Vec::new();
         while let Some(block) = blocks.recv().await {
             let block: Block = block?;
@@ -77,6 +103,19 @@ impl ClickhouseNativeBackend {
     }
 }
 
+fn is_conn_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<KlickhouseError>()
+        .is_some_and(|e| match e {
+            KlickhouseError::Io(_) => true,
+            // the background client task is dead, so channel send/recv fails
+            KlickhouseError::ProtocolError(m) => {
+                m.starts_with("failed to send query")
+                    || m.starts_with("failed to receive blocks from upstream")
+            }
+            _ => false,
+        })
+}
+
 #[async_trait]
 impl Database for ClickhouseNativeBackend {
     fn name(&self) -> &'static str {
@@ -84,23 +123,23 @@ impl Database for ClickhouseNativeBackend {
     }
 
     async fn query(&self, sql: &str) -> Result<Vec<JsonRow>> {
-        self.collect(sql).await
+        self.collect(|| sql).await
     }
 
     async fn explain(&self, sql: &str, analyze: bool) -> Result<Vec<JsonRow>> {
         if analyze {
             bail!("ClickHouse does not support EXPLAIN ANALYZE");
         }
-        self.collect(format!("EXPLAIN {sql}")).await
+        self.collect(|| format!("EXPLAIN {sql}")).await
     }
 
     async fn list_tables(&self) -> Result<Vec<TableRef>> {
         let rows = self
-            .collect(
+            .collect(|| {
                 "SELECT database, name FROM system.tables \
                  WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') \
-                 ORDER BY database, name",
-            )
+                 ORDER BY database, name"
+            })
             .await?;
         Ok(rows
             .into_iter()
@@ -114,14 +153,17 @@ impl Database for ClickhouseNativeBackend {
 
     async fn describe_table(&self, schema: Option<&str>, table: &str) -> Result<Vec<Column>> {
         let db = schema.unwrap_or("");
-        let query = QueryBuilder::new(
-            "SELECT name, type FROM system.columns \
-             WHERE table = $1 AND database = if($2 = '', currentDatabase(), $2) \
-             ORDER BY position",
-        )
-        .arg(table)
-        .arg(db);
-        let rows = self.collect(query).await?;
+        let rows = self
+            .collect(move || {
+                QueryBuilder::new(
+                    "SELECT name, type FROM system.columns \
+                     WHERE table = $1 AND database = if($2 = '', currentDatabase(), $2) \
+                     ORDER BY position",
+                )
+                .arg(table)
+                .arg(db)
+            })
+            .await?;
         Ok(rows
             .into_iter()
             .filter_map(|mut r| {
@@ -144,9 +186,12 @@ async fn connect_tls(host: &str, port: u16, options: ClientOptions) -> Result<Cl
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let name = rustls_pki_types::ServerName::try_from(host.to_string())
         .context("invalid TLS server name")?;
